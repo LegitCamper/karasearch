@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const SESSION_SECONDS: u64 = 43_200;
+const SESSION_SECONDS: u64 = 30 * 24 * 60 * 60;
 const NONCE_LEN: usize = 12;
 const MAX_ACCOUNTS: usize = 256;
 /// OWASP's 2023 floor for PBKDF2-HMAC-SHA256. ring has no Argon2, and this

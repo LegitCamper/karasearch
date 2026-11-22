@@ -93,7 +93,7 @@ docker compose up --build -d
 
 Compose mounts the named `sessions` volume at `/data`, writable by the container's non-root user (UID 10001); the rest of the filesystem stays read-only. Sessions and their Karakeep API keys are encrypted with ChaCha20-Poly1305, using a key derived from `SESSION_SECRET`. A hash cannot replace the upstream API key: Karakeep requires the original bearer token on each request.
 
-Keep the same secret and volume when recreating containers. Sessions keep their original **12-hour expiry**; a restart does not extend it. Logout persists removal before reporting success. Failed saves return errors instead of claiming that login/logout succeeded. Wrong secrets, corrupt files, and unwritable storage stop startup rather than silently discarding sessions. Existing memory-only sessions need one new login after enabling storage.
+Keep the same secret and volume when recreating containers. Sessions last **30 days from sign-in**; a restart does not extend that expiry. Sessions issued before this change retain their original 12-hour expiry; sign in again once to receive a 30-day session. Logout persists removal before reporting success. Failed saves return errors instead of claiming that login/logout succeeded. Wrong secrets, corrupt files, and unwritable storage stop startup rather than silently discarding sessions. Existing memory-only sessions need one new login after enabling storage.
 
 Keep the secret outside the session volume. Back up both separately; anyone with both can recover API keys. Encryption does not protect against someone who controls the host or running container. `docker compose down` preserves the volume; **`docker compose down -v` deletes saved sessions**. Do not rotate the secret without deliberately resetting the session file and signing everyone in again.
 
@@ -131,7 +131,7 @@ Queries are URL-encoded before substitution. Search engines are not proxied. Boo
 
 ## Deliberate limits
 
-- Accounts and API keys stay server-side, encrypted on disk when `SESSION_STORE` is set, otherwise only in memory. Opaque HttpOnly/SameSite cookies expire after 12 hours. Without persistence, a restart deletes every account, not only sessions. Logout removes the session and leaves the account and its keys in place. Sessions are capped at 1,024 and accounts at 256. A new login replaces that browser's previous session.
+- Accounts and API keys stay server-side, encrypted on disk when `SESSION_STORE` is set, otherwise only in memory. Opaque HttpOnly/SameSite cookies expire after 30 days. Without persistence, a restart deletes every account, not only sessions. Logout removes the session and leaves the account and its keys in place. Sessions are capped at 1,024 and accounts at 256. A new login replaces that browser's previous session.
 - No password reset, email, or account recovery. Deleting the store file is the only reset, and it discards every account.
 - Mutations require a custom same-origin header; no cross-origin API access is enabled. Upstream redirects are disabled to prevent forwarding credentials to another host. The upstream host is operator-configured, never supplied by the login form.
 - Preferences live in browser local storage, keyed by Karakeep user ID. They do not sync between devices. Favourites and tags do sync because Karakeep owns them. Pinning changes your Karakeep favourites, not a separate list.

@@ -364,6 +364,7 @@ async fn persistent_accounts_keep_users_separate_and_logout_survives_restart() {
     let mut state = app(&format!("http://{address}/api/v1/"));
     state.store = Some(store.clone());
     let mut cookies = Vec::new();
+    let issued_before = now();
     for (name, key) in [("alice", "alice-key"), ("bob", "bob-key")] {
         let response = router(state.clone())
             .oneshot(request(
@@ -382,7 +383,14 @@ async fn persistent_accounts_keep_users_separate_and_logout_survives_restart() {
                 .to_owned(),
         );
     }
-    let before = store.load().unwrap();
+    let issued_after = now();
+    let mut before = store.load().unwrap();
+    for (_, _, expires) in &mut before.sessions {
+        assert!(*expires >= issued_before + 30 * 86_400);
+        assert!(*expires <= issued_after + 30 * 86_400);
+        *expires -= 86_400;
+    }
+    store.save(&before).unwrap();
     state.vault = Arc::new(Mutex::new(store.load().unwrap()));
     // Each cookie still resolves to its own account's stored key.
     for (cookie, key) in cookies.iter().zip(["alice-key", "bob-key"]) {
@@ -741,7 +749,7 @@ async fn login_proxy_tagging_pinning_and_logout_match_karakeep_contract() {
         .to_str()
         .unwrap()
         .to_owned();
-    for attribute in ["HttpOnly", "SameSite=Strict", "Max-Age=43200", "Secure"] {
+    for attribute in ["HttpOnly", "SameSite=Strict", "Max-Age=2592000", "Secure"] {
         assert!(cookie.contains(attribute));
     }
     // Neither the upstream key nor the password may appear in the cookie.
