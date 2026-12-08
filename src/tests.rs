@@ -732,7 +732,7 @@ async fn login_proxy_tagging_pinning_and_logout_match_karakeep_contract() {
         ))
         .await
         .unwrap();
-    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.status(), StatusCode::BAD_GATEWAY);
     assert!(state.vault.lock().unwrap().accounts.is_empty());
     let response = router
         .clone()
@@ -872,6 +872,150 @@ async fn opensearch_descriptor_uses_the_request_host_and_rejects_junk() {
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains(expected), "{host} produced {body}");
     }
+}
+
+#[tokio::test]
+async fn rotated_keys_do_not_block_login_reload_or_key_replacement() {
+    let mock = Router::new().fallback(|headers: HeaderMap| async move {
+        match headers[header::AUTHORIZATION].to_str().unwrap() {
+            "Bearer kara-new" => Ok(Json(json!({"id":"user-1", "tags":[]}))),
+            "Bearer hister-new" => Ok(Json(json!({"documents":[]}))),
+            "Bearer unavailable" => Err(StatusCode::SERVICE_UNAVAILABLE),
+            _ => Err(StatusCode::UNAUTHORIZED),
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    for (kara, hister) in [
+        ("revoked", "hister-new"),
+        ("kara-new", "revoked"),
+        ("revoked", "revoked"),
+        ("unavailable", "unavailable"),
+    ] {
+        let mut state = app(&format!("{base}/api/v1/"));
+        state.hister = Some(Url::parse(&format!("{base}/")).unwrap());
+        state.vault.lock().unwrap().accounts.push(
+            Account::new(
+                "reader".into(),
+                "a-long-test-password",
+                kara.into(),
+                Some(hister.into()),
+            )
+            .unwrap(),
+        );
+        let routes = router(state.clone());
+        for path in ["/api/me", "/api/keys"] {
+            let response = routes
+                .clone()
+                .oneshot(request(
+                    if path == "/api/keys" { "POST" } else { "GET" },
+                    path,
+                    "",
+                    json!({"api_key":"kara-new"}),
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        let wrong = routes
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/login",
+                "",
+                json!({"username":"reader", "password":"wrong-password"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        assert!(wrong.headers().get(header::SET_COOKIE).is_none());
+
+        let login = routes
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/login",
+                "",
+                json!({"username":"reader", "password":"a-long-test-password"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::OK, "{kara}, {hister}");
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let profile = json_body(login).await;
+        assert!(profile.get("key").is_none());
+        assert!(profile.get("hister").is_none());
+        let reloaded = routes
+            .clone()
+            .oneshot(request("GET", "/api/me", &cookie, Value::Null))
+            .await
+            .unwrap();
+        assert_eq!(reloaded.status(), StatusCode::OK);
+        assert_eq!(json_body(reloaded).await["id"], profile["id"]);
+
+        for (path, valid) in [
+            ("/api/tags", kara == "kara-new"),
+            ("/api/history", hister == "hister-new"),
+        ] {
+            let response = routes
+                .clone()
+                .oneshot(request("GET", path, &cookie, Value::Null))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                if valid {
+                    StatusCode::OK
+                } else {
+                    StatusCode::BAD_GATEWAY
+                }
+            );
+        }
+        let rejected = routes
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/keys",
+                &cookie,
+                json!({"api_key":"revoked", "hister_token":"hister-new"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(state.vault.lock().unwrap().accounts[0].key, kara);
+
+        let updated = routes
+            .clone()
+            .oneshot(request(
+                "POST",
+                "/api/keys",
+                &cookie,
+                json!({"api_key":"kara-new", "hister_token":"hister-new"}),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        for path in ["/api/me", "/api/tags", "/api/history"] {
+            let response = routes
+                .clone()
+                .oneshot(request("GET", path, &cookie, Value::Null))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let vault = state.vault.lock().unwrap();
+        assert_eq!(vault.accounts[0].key, "kara-new");
+        assert_eq!(vault.accounts[0].hister.as_deref(), Some("hister-new"));
+    }
+    server.abort();
 }
 
 #[tokio::test]

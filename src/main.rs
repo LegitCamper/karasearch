@@ -268,11 +268,12 @@ impl IntoResponse for ApiError {
 /// ApiError holds a &'static str, so each service carries its own literals.
 fn upstream_error(hister: bool, status: StatusCode) -> ApiError {
     let (code, messages) = match status {
+        // Upstream credentials do not determine whether the local session is valid.
         StatusCode::UNAUTHORIZED => (
-            status,
+            StatusCode::BAD_GATEWAY,
             (
-                "Karakeep rejected this API key. Sign in again.",
-                "Hister rejected this access token. Sign in again.",
+                "Karakeep rejected this API key. Update it in Customize > Connected accounts.",
+                "Hister rejected this access token. Update it in Customize > Connected accounts.",
             ),
         ),
         StatusCode::FORBIDDEN => (
@@ -738,10 +739,17 @@ async fn login(
                 ))
         })
         .await?;
-    // Surface a revoked upstream key at sign-in instead of as a broken home page.
-    let (_, _, user) = app
-        .check_keys(&account.key, account.hister.as_deref())
-        .await?;
+    // A revoked key must not block access to the settings used to replace it.
+    let mut user = app
+        .request(&account.key, Method::GET, "users/me", &[], None)
+        .await
+        .unwrap_or_else(|_| {
+            json!({
+                "id": format!("karasearch:{}", account.username),
+                "name": account.username,
+            })
+        });
+    user["histerConnected"] = json!(app.hister.is_some() && account.hister.is_some());
     let (_, cookie) = app.start_session(account.username, &headers).await?;
     Ok(([(header::SET_COOKIE, cookie)], Json(user)).into_response())
 }
@@ -798,9 +806,16 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Respons
 
 async fn me(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     let account = app.account(&headers)?;
+    // Reloading must also leave key settings reachable when Karakeep is unavailable.
     let mut user = app
         .request(&account.key, Method::GET, "users/me", &[], None)
-        .await?;
+        .await
+        .unwrap_or_else(|_| {
+            json!({
+                "id": format!("karasearch:{}", account.username),
+                "name": account.username,
+            })
+        });
     user["histerConnected"] = json!(app.hister.is_some() && account.hister.is_some());
     Ok(Json(user))
 }
