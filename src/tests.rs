@@ -62,7 +62,10 @@ async fn hister_search_uses_account_token_and_preserves_query_and_cursor() {
                     "down" => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     "malformed" => return Json(json!({"wrong": []})).into_response(),
                     "error" => return Json(json!({"error":"internal upstream detail", "documents":[]})).into_response(),
-                    "empty" => return Json(json!({"documents":null,"page_key":""})).into_response(),
+                    "empty" => return Json(json!({"documents":null,"history":null,"page_key":""})).into_response(),
+                    "bad-history" => return Json(json!({"documents":[],"history":{}})).into_response(),
+                    "history-only" => return Json(json!({"documents":null,"history":[{"url":"https://example.com/visited","title":"Visited","text":"snippet","html":"private"}]})).into_response(),
+                    "mixed" => return Json(json!({"documents":[{"url":"https://example.com/visited","title":"Indexed"}],"history":[{"url":"https://example.com/visited","title":"Duplicate"},{"url":"https://example.com/other","title":"Other"}],"page_key":"next"})).into_response(),
                     _ => (),
                 }
                 Json(json!({
@@ -170,7 +173,7 @@ async fn hister_search_uses_account_token_and_preserves_query_and_cursor() {
         2,
         "invalid requests must not reach upstream"
     );
-    for query in ["denied", "down", "malformed", "error"] {
+    for query in ["denied", "down", "malformed", "error", "bad-history"] {
         let response = router(state.clone())
             .oneshot(request(
                 "GET",
@@ -196,6 +199,36 @@ async fn hister_search_uses_account_token_and_preserves_query_and_cursor() {
         json_body(response).await,
         json!({"documents":[],"nextCursor":null})
     );
+    for (query, titles, cursor) in [
+        ("history-only", vec!["Visited"], Value::Null),
+        ("mixed", vec!["Indexed", "Other"], json!("next")),
+    ] {
+        let response = router(state.clone())
+            .oneshot(request(
+                "GET",
+                &format!("/api/hister/search?q={query}"),
+                "karasearch_session=alice",
+                Value::Null,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data = json_body(response).await;
+        let documents = data["documents"].as_array().unwrap();
+        assert_eq!(
+            documents
+                .iter()
+                .map(|document| document["title"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            titles
+        );
+        assert_eq!(data["nextCursor"], cursor);
+        assert!(
+            documents
+                .iter()
+                .all(|document| document.get("html").is_none())
+        );
+    }
     let response = router(state.clone())
         .oneshot(request("GET", &path, "", Value::Null))
         .await

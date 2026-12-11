@@ -896,7 +896,20 @@ async fn search_hister(
             ));
         }
     };
-    let documents: Vec<Value> = documents.iter().map(|document| json!({
+    let history = match data.get("history") {
+        Some(Value::Array(history)) => history.as_slice(),
+        None | Some(Value::Null) => &[],
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_GATEWAY,
+                "Invalid search response from Hister",
+            ));
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let documents: Vec<Value> = documents.iter().chain(history).filter(|document| {
+        seen.insert(document.get("url").and_then(Value::as_str).unwrap_or_default())
+    }).map(|document| json!({
         "url": document.get("url").and_then(Value::as_str).unwrap_or_default(),
         "title": document.get("title").and_then(Value::as_str).unwrap_or_default(),
         "text": document.get("text").and_then(Value::as_str).unwrap_or_default().chars().take(500).collect::<String>(),
