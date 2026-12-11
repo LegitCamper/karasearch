@@ -175,4 +175,36 @@ for (const nextUser of ['alice', 'bob']) {
   }
 }
 
-console.log('Frontend DOM lifecycle and account-isolation checks passed.');
+const folders = await page();
+const firstFolder = deferred();
+try {
+  let attempts = 0;
+  folders.respond = url => {
+    if (url.searchParams.get('list') !== 'reading') return;
+    attempts++;
+    return attempts === 1 ? firstFolder.promise : reply({ bookmarks: [{ id: 'book', title: 'Reading link', content: { url: 'https://example.com/read' } }] });
+  };
+  const details = folders.byId('folder-bar').querySelector('details');
+  details.open = true;
+  await until(() => attempts === 1);
+  details.open = false;
+  details.open = true;
+  await delay(0);
+  assert.equal(attempts, 1, 'Pending folder request is not duplicated');
+  firstFolder.resolve(reply({ error: 'Folder upstream unavailable' }, 503));
+  await until(() => folders.byId('notice').textContent.includes('Folder upstream unavailable'));
+  assert.match(details.textContent, /retry/i, 'Failed folder shows retry guidance');
+  details.open = false;
+  await delay(0);
+  details.open = true;
+  await until(() => details.querySelector('a'));
+  assert.equal(attempts, 2);
+  assert.equal(details.querySelector('a').href, 'https://example.com/read');
+  details.open = false;
+  await delay(0);
+  details.open = true;
+  await delay(0);
+  assert.equal(attempts, 2, 'Successful folder contents stay cached');
+} finally { firstFolder.resolve(reply({ error: 'Finished' }, 503)); await folders.close(); }
+
+console.log('Frontend DOM lifecycle, account-isolation and folder-retry checks passed.');

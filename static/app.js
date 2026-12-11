@@ -444,22 +444,28 @@ function start() {
       for (const other of details.parentElement.children) if (other !== details && other.tagName === 'DETAILS') other.open = false;
       if (panel.dataset.loaded) return;
       panel.dataset.loaded = '1';
-      panel.append(node('p', 'small-note', 'Loading...'));
+      panel.replaceChildren(node('p', 'small-note', 'Loading...'));
       action(summary, async () => {
-        const data = await api(`bookmarks?list=${encodeURIComponent(list.id)}`);
-        panel.replaceChildren();
-        for (const child of children(list.id)) panel.append(folder(child, children, 'nested'));
-        for (const bookmark of data.bookmarks) {
-          const info = bookmarkInfo(bookmark);
-          if (!info.url) continue;
-          const link = node('a', '', info.title);
-          link.href = info.url;
-          link.title = info.title;
-          panel.append(link);
+        try {
+          const data = await api(`bookmarks?list=${encodeURIComponent(list.id)}`);
+          panel.replaceChildren();
+          for (const child of children(list.id)) panel.append(folder(child, children, 'nested'));
+          for (const bookmark of data.bookmarks) {
+            const info = bookmarkInfo(bookmark);
+            if (!info.url) continue;
+            const link = node('a', '', info.title);
+            link.href = info.url;
+            link.title = info.title;
+            panel.append(link);
+          }
+          if (!panel.children.length) panel.append(node('p', 'small-note', 'This list is empty.'));
+          panel.append(button('Open in library', 'quiet-button', () => selectCollection(list.name, { list: list.id })));
+        } catch (error) {
+          panel.dataset.loaded = '';
+          panel.replaceChildren(node('p', 'small-note', `${error.message} Close and reopen this folder to retry.`));
+          throw error;
         }
-        if (!panel.children.length) panel.append(node('p', 'small-note', 'This list is empty.'));
-        panel.append(button('Open in library', 'quiet-button', () => selectCollection(list.name, { list: list.id })));
-      }).catch(() => { panel.dataset.loaded = ''; });
+      });
     });
     return details;
   }
