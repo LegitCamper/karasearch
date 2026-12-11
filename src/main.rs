@@ -395,8 +395,7 @@ impl App {
     }
 
     /// Mutates a copy, persists it, and only then swaps it in, so a failed write
-    /// never leaves memory claiming a change that is not on disk. Password hashing
-    /// runs here too, hence spawn_blocking.
+    /// never leaves memory claiming a change that is not on disk.
     async fn update_vault<T: Send + 'static>(
         &self,
         change: impl FnOnce(&mut Vault) -> ApiResult<T> + Send + 'static,
@@ -680,6 +679,16 @@ async fn register(
     }
     let (key, hister, user) = app.check_keys(key, body.hister_token.as_deref()).await?;
     let name = username.clone();
+    let account = tokio::task::spawn_blocking(move || Account::new(name, &password, key, hister))
+        .await
+        .map_err(|_| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "Account creation failed"))?
+        .map_err(|error| {
+            eprintln!("karasearch: {error}");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not create the account; retry",
+            )
+        })?;
     let open_registration = app.open_registration;
     app.update_vault(move |vault| {
         if !vault.accounts.is_empty() && !open_registration {
@@ -691,7 +700,7 @@ async fn register(
         if vault
             .accounts
             .iter()
-            .any(|account| account.username == name)
+            .any(|existing| existing.username == account.username)
         {
             return Err(ApiError(
                 StatusCode::CONFLICT,
@@ -704,15 +713,7 @@ async fn register(
                 "Account capacity reached",
             ));
         }
-        vault
-            .accounts
-            .push(Account::new(name, &password, key, hister).map_err(|error| {
-                eprintln!("karasearch: {error}");
-                ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not create the account; retry",
-                )
-            })?);
+        vault.accounts.push(account);
         Ok(())
     })
     .await?;
@@ -732,20 +733,34 @@ async fn login(
 ) -> ApiResult<Response> {
     let username = body.username.trim().to_owned();
     let password = body.password.clone();
-    // Hashing is deliberately slow, so verify off the async runtime.
     let account = app
-        .update_vault(move |vault| {
-            vault
-                .accounts
-                .iter()
-                .find(|account| account.username == username && account.verify(&password))
-                .cloned()
-                .ok_or(ApiError(
-                    StatusCode::UNAUTHORIZED,
-                    "Incorrect username or password.",
-                ))
-        })
-        .await?;
+        .vault
+        .lock()
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Session store unavailable",
+            )
+        })?
+        .accounts
+        .iter()
+        .find(|account| account.username == username)
+        .cloned();
+    let account = tokio::task::spawn_blocking(move || {
+        account
+            .filter(|account| account.verify(&password))
+            .ok_or(ApiError(
+                StatusCode::UNAUTHORIZED,
+                "Incorrect username or password.",
+            ))
+    })
+    .await
+    .map_err(|_| {
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Password verification failed",
+        )
+    })??;
     // A revoked key must not block access to the settings used to replace it.
     let mut user = app
         .request(&account.key, Method::GET, "users/me", &[], None)

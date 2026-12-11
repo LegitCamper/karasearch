@@ -1212,6 +1212,62 @@ async fn one_password_unlocks_both_upstream_keys() {
 }
 
 #[tokio::test]
+async fn login_verifies_without_persisting_an_unchanged_vault() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let path = env::temp_dir().join(format!("karasearch-auth-{}.bin", Uuid::new_v4()));
+    let store = Arc::new(Store::new(path.clone(), &"fixture-secret".repeat(4)).unwrap());
+    let vault = Vault {
+        accounts: vec![
+            Account::new(
+                "reader".into(),
+                "correct horse battery",
+                "fixture-key".into(),
+                None,
+            )
+            .unwrap(),
+        ],
+        sessions: Vec::new(),
+    };
+    store.save(&vault).unwrap();
+    let sealed = fs::read(&path).unwrap();
+    let unchanged = Arc::new(AtomicBool::new(false));
+    let observed = unchanged.clone();
+    let observed_path = path.clone();
+    let mock = Router::new().route(
+        "/api/v1/users/me",
+        get(move || {
+            let observed = observed.clone();
+            let unchanged = fs::read(&observed_path).unwrap() == sealed;
+            async move {
+                observed.store(unchanged, Ordering::SeqCst);
+                Json(json!({"id":"reader"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut state = app(&format!("http://{address}/api/v1/"));
+    state.vault = Arc::new(Mutex::new(vault));
+    state.store = Some(store.clone());
+    let response = router(state)
+        .oneshot(request(
+            "POST",
+            "/api/login",
+            "",
+            json!({"username":"reader","password":"correct horse battery"}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(unchanged.load(Ordering::SeqCst));
+    assert_eq!(store.load().unwrap().sessions.len(), 1);
+    fs::remove_file(path).unwrap();
+    server.abort();
+}
+
+#[tokio::test]
 async fn concurrent_first_registrations_admit_exactly_one_account() {
     let barrier = Arc::new(tokio::sync::Barrier::new(2));
     let mock = Router::new().route(
