@@ -1212,6 +1212,45 @@ async fn one_password_unlocks_both_upstream_keys() {
 }
 
 #[tokio::test]
+async fn concurrent_first_registrations_admit_exactly_one_account() {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mock = Router::new().route(
+        "/api/v1/users/me",
+        get(move || {
+            let barrier = barrier.clone();
+            async move {
+                barrier.wait().await;
+                Json(json!({"id":"reader"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut state = app(&format!("http://{address}/api/v1/"));
+    state.open_registration = false;
+    let register = |username| {
+        router(state.clone()).oneshot(request(
+            "POST",
+            "/api/register",
+            "",
+            json!({"username":username,"password":"fixture-password","api_key":"fixture-key"}),
+        ))
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(register("alice"), register("bob"))
+    })
+    .await
+    .unwrap();
+    let statuses = [first.unwrap().status(), second.unwrap().status()];
+    assert!(statuses.contains(&StatusCode::CREATED));
+    assert!(statuses.contains(&StatusCode::FORBIDDEN));
+    assert_eq!(state.vault.lock().unwrap().accounts.len(), 1);
+    assert_eq!(state.vault.lock().unwrap().sessions.len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn open_registration_admits_several_users_with_their_own_keys() {
     let mock = Router::new().route(
         "/api/v1/users/me",

@@ -680,7 +680,14 @@ async fn register(
     }
     let (key, hister, user) = app.check_keys(key, body.hister_token.as_deref()).await?;
     let name = username.clone();
+    let open_registration = app.open_registration;
     app.update_vault(move |vault| {
+        if !vault.accounts.is_empty() && !open_registration {
+            return Err(ApiError(
+                StatusCode::FORBIDDEN,
+                "Registration is closed on this server.",
+            ));
+        }
         if vault
             .accounts
             .iter()
