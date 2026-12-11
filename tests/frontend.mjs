@@ -59,3 +59,5 @@ for (const service of ['karakeep', 'hister']) {
   assert.ok(ids.includes(`setting-${service}-url`));
 }
 console.log('Pre-paint theme and service shortcut checks passed.');
+
+await import('./frontend-dom.mjs');

@@ -1,0 +1,14 @@
+{
+  "name": "karasearch-checks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/frontend.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4"
+  }
+}

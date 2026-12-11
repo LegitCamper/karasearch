@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { Window } from 'happy-dom';
+
+const markup = await readFile(new URL('../static/index.html', import.meta.url), 'utf8');
+const source = await readFile(new URL('../static/app.js', import.meta.url), 'utf8');
+const profile = { id: 'alice', name: 'Alice', histerConnected: true };
+const reply = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
+
+async function until(condition, message = 'Expected DOM state') {
+  const deadline = Date.now() + 2000;
+  while (!condition() && Date.now() < deadline) await delay(1);
+  assert.ok(condition(), typeof message === 'function' ? message() : message);
+}
+
+// ponytail: DOM/fetch lifecycle only; add browser checks when layout coverage is needed.
+async function page(authenticated = true) {
+  const window = new Window({
+    url: 'http://localhost:8787/',
+    settings: { disableJavaScriptEvaluation: true, disableJavaScriptFileLoading: true, disableCSSFileLoading: true },
+  });
+  window.document.write(markup);
+  const byId = id => window.document.getElementById(id);
+  const requests = [];
+  const unexpected = [];
+  const timers = new Map();
+  let timerId = 0;
+  const app = {
+    window, byId, requests,
+    respond: () => undefined,
+    input(id, value) {
+      byId(id).value = value;
+      byId(id).dispatchEvent(new window.Event('input', { bubbles: true }));
+    },
+    submit(id) {
+      const form = byId(id);
+      form.dispatchEvent(new window.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: form.querySelector('[type="submit"]') }));
+    },
+    key(element, key) { element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); },
+    runTimers() {
+      const callbacks = [...timers.values()];
+      timers.clear();
+      callbacks.forEach(callback => callback());
+    },
+    async close() {
+      await window.happyDOM.close();
+      assert.deepEqual(unexpected, [], 'Every HTTP request must have a fixture');
+    },
+  };
+  const fetch = async (path, options) => {
+    const url = new URL(path, window.location.href);
+    requests.push({ url, options });
+    const override = await app.respond(url, options);
+    if (override !== undefined) return override;
+    switch (url.pathname) {
+      case '/api/config': return reply({ canRegister: false, hister: true, searchUrl: 'https://search.example/?q={query}' });
+      case '/api/me': return authenticated ? reply(profile) : reply({ error: 'Sign in required' }, 401);
+      case '/api/login': return reply(profile);
+      case '/api/logout': return reply({});
+      case '/api/bookmarks': return reply({ bookmarks: [], nextCursor: null });
+      case '/api/tags': return reply({ tags: [], nextCursor: null });
+      case '/api/lists': return reply({ lists: [{ id: 'reading', name: 'Reading' }] });
+      case '/api/history':
+      case '/api/hister/search': return reply({ documents: [], nextCursor: null });
+      default:
+        unexpected.push(path);
+        throw new Error(`Unexpected request: ${path}`);
+    }
+  };
+  runInNewContext(source.replace(/^export /gm, ''), {
+    window, document: window.document, localStorage: window.localStorage,
+    location: window.location, history: window.history,
+    Option: function(text, value) {
+      const option = window.document.createElement('option');
+      option.textContent = text;
+      option.value = value;
+      return option;
+    },
+    URL, URLSearchParams, structuredClone, fetch, console,
+    setTimeout: callback => { timers.set(++timerId, callback); return timerId; },
+    clearTimeout: id => timers.delete(id),
+  }, { filename: 'static/app.js' });
+  await until(() => byId('boot-status').hidden, 'Boot completes');
+  return app;
+}
+
+const app = await page(false);
+try {
+  assert.equal(app.byId('login-view').hidden, false);
+  assert.equal(app.byId('home-view').hidden, true);
+  app.input('username', 'alice');
+  app.input('password', 'test-password-123');
+  app.submit('login-form');
+  await until(() => !app.byId('home-view').hidden, () => app.byId('login-form').querySelector('.form-error').textContent || app.byId('notice').textContent || 'Login completes');
+  await until(() => app.byId('bookmark-grid').getAttribute('aria-busy') === 'false');
+  assert.equal(app.byId('account-name').textContent, 'Alice');
+  assert.equal(app.byId('password').value, '');
+  assert.ok(app.requests.some(request => request.url.pathname === '/api/history'));
+  app.byId('customize').click();
+  assert.equal(app.byId('settings-dialog').open, true);
+  app.input('setting-greeting', 'My reading room');
+  app.submit('settings-form');
+  await until(() => !app.byId('settings-dialog').open);
+  assert.equal(app.byId('greeting').textContent, 'My reading room');
+  assert.equal(JSON.parse(app.window.localStorage.getItem('karasearch:alice:preferences')).greeting, 'My reading room');
+  app.byId('logout').click();
+  await until(() => !app.byId('login-view').hidden);
+  assert.equal(app.byId('home-view').hidden, true);
+  assert.equal(app.byId('bookmark-grid').children.length, 0);
+} finally { await app.close(); }
+
+console.log('Frontend DOM boot, login, settings and logout checks passed.');

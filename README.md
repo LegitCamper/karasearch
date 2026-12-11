@@ -147,8 +147,11 @@ Queries are URL-encoded before substitution. Search engines are not proxied. Boo
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-node tests/frontend.mjs
+npm ci --ignore-scripts
+npm test
 ```
+
+Frontend checks require Node.js 20+ and a test-only DOM dependency. They execute the shipped markup and application handlers with mocked HTTP responses; no frontend build or runtime Node dependency is added. Layout still needs manual browser checks.
 
 Rust tests use a loopback mock upstream to check authentication, protected routes, CSRF rejection, session expiry/logout, query encoding/pagination, and mutation payloads. They do not require a live Karakeep instance or credentials.
 
