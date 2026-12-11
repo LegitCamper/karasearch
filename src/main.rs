@@ -330,15 +330,14 @@ fn http_url(value: &str) -> Result<Url, &'static str> {
     Ok(url)
 }
 
-/// Name the variable and the value it rejected: a bare "invalid URL" leaves an
-/// operator guessing which container setting is wrong.
-fn setting(name: &str, value: &str, problem: &str) -> String {
+/// Name the setting without exposing credentials in rejected values.
+fn setting(name: &str, problem: &str) -> String {
     let example = match name {
         "SEARCH_URL" => "http://host:8080/search?q={query}",
         "HISTER_URL" => "http://host:4433",
         _ => "http://host:3000",
     };
-    format!("{name} is set to '{value}', which is not usable. {problem}. Example: {name}={example}")
+    format!("{name} is not usable. {problem}. Example: {name}={example}")
 }
 
 fn session_id(headers: &HeaderMap) -> Option<&str> {
@@ -1327,15 +1326,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
     }
     let upstream = env::var("KARAKEEP_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-    let mut upstream =
-        http_url(&upstream).map_err(|error| setting("KARAKEEP_URL", &upstream, error))?;
+    let mut upstream = http_url(&upstream).map_err(|error| setting("KARAKEEP_URL", error))?;
     if upstream.query().is_some() || upstream.fragment().is_some() {
-        return Err(setting(
-            "KARAKEEP_URL",
-            upstream.as_str(),
-            "Remove the query or fragment",
-        )
-        .into());
+        return Err(setting("KARAKEEP_URL", "Remove the query or fragment").into());
     }
     upstream.set_path(&format!(
         "{}/api/v1/",
@@ -1344,11 +1337,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Optional: without HISTER_URL the app behaves exactly as before.
     let hister = match env::var("HISTER_URL").ok().filter(|v| !v.is_empty()) {
         Some(value) => {
-            let mut url = http_url(&value).map_err(|error| setting("HISTER_URL", &value, error))?;
+            let mut url = http_url(&value).map_err(|error| setting("HISTER_URL", error))?;
             if url.query().is_some() || url.fragment().is_some() {
-                return Err(
-                    setting("HISTER_URL", url.as_str(), "Remove the query or fragment").into(),
-                );
+                return Err(setting("HISTER_URL", "Remove the query or fragment").into());
             }
             // Trailing slash keeps Url::join appending rather than replacing the base path.
             url.set_path(&format!("{}/", url.path().trim_end_matches('/')));
@@ -1361,7 +1352,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "http://localhost:8080/search?q={query}&t=general".into());
     let checked_search = http_url(&search_url.replace("{query}", "karasearchquerymarker"))
-        .map_err(|error| setting("SEARCH_URL", &search_url, error))?;
+        .map_err(|error| setting("SEARCH_URL", error))?;
     if !search_url.contains("{query}")
         || search_url.len() > 2048
         || checked_search
@@ -1370,7 +1361,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err(setting(
             "SEARCH_URL",
-            &search_url,
             "Use at most 2048 bytes and put {query} in the path or query, not the hostname",
         )
         .into());

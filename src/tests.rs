@@ -506,13 +506,27 @@ async fn persistent_accounts_keep_users_separate_and_logout_survives_restart() {
 }
 
 #[test]
-fn setting_errors_name_the_variable_and_the_rejected_value() {
-    let message = setting("KARAKEEP_URL", "karakeep:3000", "Expected an HTTP(S) URL");
-    assert!(message.contains("KARAKEEP_URL"), "{message}");
-    assert!(message.contains("karakeep:3000"), "{message}");
-    assert!(message.contains("http://host:3000"), "{message}");
+fn setting_errors_do_not_echo_rejected_values() {
+    for name in ["KARAKEEP_URL", "HISTER_URL", "SEARCH_URL"] {
+        let rejected = concat!(
+            "https://operator:private-password",
+            "@",
+            "localhost/?token=private-token"
+        );
+        let reason = http_url(rejected).unwrap_err();
+        for problem in [reason, "Remove the query or fragment"] {
+            let message = setting(name, problem);
+            assert!(message.contains(name), "{message}");
+            assert!(message.contains(problem), "{message}");
+            for secret in [rejected, "operator", "private-password", "private-token"] {
+                assert!(!message.contains(secret), "{message}");
+            }
+        }
+    }
+    assert!(setting("KARAKEEP_URL", "Bad").contains("http://host:3000"));
+    assert!(setting("HISTER_URL", "Bad").contains("http://host:4433"));
     assert!(
-        setting("SEARCH_URL", "bad", "Bad").contains("{query}"),
+        setting("SEARCH_URL", "Bad").contains("{query}"),
         "SEARCH_URL example must show the placeholder"
     );
 }
