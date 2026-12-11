@@ -207,4 +207,55 @@ try {
   assert.equal(attempts, 2, 'Successful folder contents stay cached');
 } finally { firstFolder.resolve(reply({ error: 'Finished' }, 503)); await folders.close(); }
 
-console.log('Frontend DOM lifecycle, account-isolation and folder-retry checks passed.');
+const searchResult = { bookmarks: [{ id: 'found', title: 'Found page', content: { type: 'link', url: 'https://example.com/found' }, tags: [] }], nextCursor: null };
+for (const dismissal of ['escape-before-debounce', 'escape', 'pointer', 'focus']) {
+  const app = await page();
+  const pending = deferred();
+  try {
+    app.respond = url => url.pathname === '/api/bookmarks' && url.searchParams.get('q') === 'find' ? pending.promise : undefined;
+    const input = app.byId('search-input');
+    app.input('search-input', 'find');
+    if (dismissal === 'escape-before-debounce') app.key(input, 'Escape');
+    app.runTimers();
+    await until(() => app.requests.some(request => request.url.searchParams.get('q') === 'find'));
+    if (dismissal === 'escape') app.key(input, 'Escape');
+    if (dismissal === 'pointer') app.byId('greeting').dispatchEvent(new app.window.Event('pointerdown', { bubbles: true }));
+    if (dismissal === 'focus') app.byId('refresh').focus();
+    pending.resolve(reply(searchResult));
+    await until(() => app.byId('result-status').textContent === '1 Karakeep bookmark');
+    await delay(0);
+    assert.equal(app.byId('suggestions').hidden, true, `${dismissal} stays dismissed after late results`);
+    input.focus();
+    app.key(input, 'ArrowDown');
+    assert.equal(app.byId('suggestions').hidden, false, 'ArrowDown explicitly reopens suggestions');
+    assert.match(app.byId('suggestions').textContent, /Found page/);
+    app.key(app.window.document.activeElement, 'Escape');
+    app.input('search-input', 'new query');
+    app.runTimers();
+    await until(() => !app.byId('suggestions').hidden, 'New query enables suggestions again');
+  } finally { pending.resolve(reply(searchResult)); await app.close(); }
+}
+
+const keyboard = await page();
+const lateResults = deferred();
+try {
+  keyboard.respond = url => url.pathname === '/api/bookmarks' && url.searchParams.has('q') ? lateResults.promise : undefined;
+  keyboard.input('search-input', 'find');
+  keyboard.runTimers();
+  keyboard.key(keyboard.byId('search-input'), 'ArrowDown');
+  const focused = keyboard.window.document.activeElement;
+  assert.equal(focused.tagName, 'BUTTON');
+  assert.ok(keyboard.byId('suggestions').contains(focused));
+  lateResults.resolve(reply(searchResult));
+  await until(() => keyboard.byId('result-status').textContent === '1 Karakeep bookmark');
+  await delay(0);
+  assert.equal(keyboard.window.document.activeElement, focused, 'Async results preserve focused suggestion');
+  assert.equal(focused.isConnected, true);
+  keyboard.key(focused, 'ArrowUp');
+  assert.equal(keyboard.window.document.activeElement, keyboard.byId('search-input'));
+  assert.match(keyboard.byId('suggestions').textContent, /Found page/, 'Deferred results appear after leaving suggestion navigation');
+  keyboard.key(keyboard.byId('search-input'), 'ArrowDown');
+  assert.match(keyboard.window.document.activeElement.textContent, /Found page/);
+} finally { lateResults.resolve(reply(searchResult)); await keyboard.close(); }
+
+console.log('Frontend DOM lifecycle, isolation, folder retry and suggestion checks passed.');

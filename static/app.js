@@ -57,6 +57,7 @@ function start() {
   let histerCursor = null;
   let histerShown = 0;
   let liveTimer = null;
+  let suggestionsDismissed = true;
 
   function notice(message = '') {
     byId('notice').textContent = message;
@@ -471,6 +472,7 @@ function start() {
   }
 
   function hideSuggestions() {
+    suggestionsDismissed = true;
     byId('suggestions').hidden = true;
     byId('suggestions').replaceChildren();
   }
@@ -483,8 +485,9 @@ function start() {
 
   function renderSuggestions(query) {
     const box = byId('suggestions');
-    box.replaceChildren();
     if (!query || !user) return hideSuggestions();
+    if (suggestionsDismissed || box.contains(document.activeElement)) return;
+    box.replaceChildren();
     for (const [source, results, describe] of [['Karakeep', latest, bookmarkInfo], ['Hister', histerLatest, histerInfo]]) {
       for (const result of results.slice(0, 3)) {
         const info = describe(result);
@@ -593,16 +596,21 @@ function start() {
     latest = [];
     histerLatest = [];
     hideSuggestions();
+    suggestionsDismissed = false;
     clearTimeout(liveTimer);
     liveTimer = setTimeout(() => liveSearch(query).catch(error => notice(error.message)), 220);
   });
+  byId('search-input').addEventListener('focus', () => {
+    if (!byId('suggestions').hidden) renderSuggestions(byId('search-input').value.trim());
+  });
   byId('search-input').addEventListener('keydown', event => {
     if (event.key === 'ArrowDown') {
+      suggestionsDismissed = false;
       const query = byId('search-input').value.trim();
       if (byId('suggestions').hidden) renderSuggestions(query);
       const first = byId('suggestions').querySelector('button');
       if (first) { event.preventDefault(); first.focus(); }
-    } else if (event.key === 'Escape' && !byId('suggestions').hidden) {
+    } else if (event.key === 'Escape') {
       event.preventDefault();
       hideSuggestions();
     }
