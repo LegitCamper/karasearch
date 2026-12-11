@@ -111,4 +111,33 @@ try {
   assert.equal(app.byId('bookmark-grid').children.length, 0);
 } finally { await app.close(); }
 
-console.log('Frontend DOM boot, login, settings and logout checks passed.');
+for (const endSession of ['logout', 'expiry']) {
+  const app = await page();
+  try {
+    app.byId('customize').click();
+    app.input('setting-api-key', 'alice-unsaved-key');
+    app.input('setting-hister', 'alice-unsaved-token');
+    app.byId('key-error').textContent = 'Old account error';
+    app.byId('settings-dialog').close();
+    if (endSession === 'logout') app.byId('logout').click();
+    else {
+      app.respond = url => url.pathname === '/api/bookmarks' ? reply({ error: 'Session expired' }, 401) : undefined;
+      app.byId('refresh').click();
+    }
+    await until(() => !app.byId('login-view').hidden);
+    assert.equal(app.byId('setting-api-key').value, '', `${endSession} clears pending Karakeep key`);
+    assert.equal(app.byId('setting-hister').value, '', `${endSession} clears pending Hister token`);
+    assert.equal(app.byId('key-error').textContent, '');
+    app.respond = url => url.pathname === '/api/login' ? reply({ ...profile, id: 'bob', name: 'Bob' }) : undefined;
+    app.input('username', 'bob');
+    app.input('password', 'test-password-456');
+    app.submit('login-form');
+    await until(() => !app.byId('home-view').hidden);
+    app.byId('customize').click();
+    assert.equal(app.byId('account-name').textContent, 'Bob');
+    assert.equal(app.byId('setting-api-key').value, '');
+    assert.equal(app.byId('setting-hister').value, '');
+  } finally { await app.close(); }
+}
+
+console.log('Frontend DOM lifecycle and account-isolation checks passed.');

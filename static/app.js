@@ -63,6 +63,8 @@ function start() {
   }
 
   function showLogin() {
+    for (const id of ['setting-api-key', 'setting-hister']) byId(id).value = '';
+    byId('key-error').textContent = '';
     user = null;
     generation++;
     document.querySelectorAll('dialog[open]').forEach(dialog => dialog.close());
@@ -163,6 +165,8 @@ function start() {
   function preferenceKey() { return `karasearch:${user.id}:preferences`; }
 
   async function signedIn(profile) {
+    for (const id of ['setting-api-key', 'setting-hister']) byId(id).value = '';
+    byId('key-error').textContent = '';
     user = profile;
     preferences = structuredClone(defaults);
     try {
