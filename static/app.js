@@ -41,6 +41,7 @@ if (typeof document !== 'undefined') start();
 function start() {
   const byId = id => document.getElementById(id);
   let user = null;
+  let authEpoch = 0;
   let config = {};
   let defaults;
   let preferences;
@@ -63,6 +64,7 @@ function start() {
   }
 
   function showLogin() {
+    authEpoch++;
     for (const id of ['setting-api-key', 'setting-hister']) byId(id).value = '';
     byId('key-error').textContent = '';
     user = null;
@@ -91,11 +93,12 @@ function start() {
   }
 
   async function api(path, options = {}) {
+    const requestEpoch = authEpoch;
     const response = await fetch(`/api/${path}`, { ...options, headers: { 'Content-Type': 'application/json', 'X-Karasearch-Request': '1' } });
     let data;
     try { data = await response.json(); } catch { throw new Error(`Unexpected server response (${response.status}).`); }
     if (!response.ok) {
-      if (response.status === 401 && user) showLogin();
+      if (response.status === 401 && user && requestEpoch === authEpoch) showLogin();
       const error = new Error(data.error || `Request failed (${response.status}).`);
       error.status = response.status;
       throw error;
@@ -165,6 +168,7 @@ function start() {
   function preferenceKey() { return `karasearch:${user.id}:preferences`; }
 
   async function signedIn(profile) {
+    authEpoch++;
     for (const id of ['setting-api-key', 'setting-hister']) byId(id).value = '';
     byId('key-error').textContent = '';
     user = profile;

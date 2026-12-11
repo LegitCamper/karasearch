@@ -9,6 +9,12 @@ const source = await readFile(new URL('../static/app.js', import.meta.url), 'utf
 const profile = { id: 'alice', name: 'Alice', histerConnected: true };
 const reply = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
 
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
 async function until(condition, message = 'Expected DOM state') {
   const deadline = Date.now() + 2000;
   while (!condition() && Date.now() < deadline) await delay(1);
@@ -138,6 +144,35 @@ for (const endSession of ['logout', 'expiry']) {
     assert.equal(app.byId('setting-api-key').value, '');
     assert.equal(app.byId('setting-hister').value, '');
   } finally { await app.close(); }
+}
+
+for (const nextUser of ['alice', 'bob']) {
+  for (const delayed of ['response', 'body']) {
+    const app = await page();
+    const pending = deferred();
+    try {
+      app.respond = url => url.searchParams.get('q') === 'old-session'
+        ? delayed === 'response' ? pending.promise : { ok: false, status: 401, json: () => pending.promise }
+        : undefined;
+      app.input('search-input', 'old-session');
+      app.runTimers();
+      await until(() => app.requests.some(request => request.url.searchParams.get('q') === 'old-session'));
+      app.byId('logout').click();
+      await until(() => !app.byId('login-view').hidden);
+      app.respond = url => url.pathname === '/api/login' ? reply({ ...profile, id: nextUser, name: nextUser }) : undefined;
+      app.input('username', nextUser);
+      app.input('password', 'test-password-456');
+      app.submit('login-form');
+      await until(() => !app.byId('home-view').hidden);
+      pending.resolve(delayed === 'response' ? reply({ error: 'Old session expired' }, 401) : { error: 'Old session expired' });
+      await delay(0);
+      assert.equal(app.byId('home-view').hidden, false, `Late ${delayed} 401 must not end ${nextUser}'s new session`);
+      assert.equal(app.byId('account-name').textContent, nextUser);
+      app.respond = url => url.pathname === '/api/bookmarks' ? reply({ error: 'Current session expired' }, 401) : undefined;
+      app.byId('refresh').click();
+      await until(() => !app.byId('login-view').hidden, 'Current-session 401 still signs out');
+    } finally { pending.resolve(reply({ error: 'Finished' }, 401)); await app.close(); }
+  }
 }
 
 console.log('Frontend DOM lifecycle and account-isolation checks passed.');
